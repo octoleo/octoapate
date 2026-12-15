@@ -1,0 +1,79 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the shared Debian package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify reproducible package
+        run: |
+          make deb
+          cp dist/SHA256SUMS expected
+          make deb
+          cmp expected dist/SHA256SUMS
+          (cd dist && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deb-universal
+          path: dist/*.deb
+          if-no-files-found: error
+
+  package:
+    name: Test CLI, SSH and package on Ubuntu ${{ matrix.ubuntu }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '26.04']
+    runs-on: ubuntu-${{ matrix.ubuntu }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: deb-universal
+          path: dist
+      - name: Install test dependencies
+        run: |
+          source /etc/os-release
+          test "$VERSION_ID" = "${{ matrix.ubuntu }}"
+          sudo apt-get -o Acquire::Retries=3 update --error-on=any
+          sudo apt-get install -y --no-install-recommends man-db bash-completion openssh-server python3-pexpect
+      - name: Check sources and run tests
+        run: PATH=/usr/bin:$PATH make check test
+      - name: Verify installation and command discovery
+        run: |
+          version=$(<VERSION)
+          sudo apt-get install -y --no-install-recommends "./dist/octoapate_${version}_all.deb"
+          test "$(dpkg-query -W -f='${Version}' octoapate)" = "$version"
+          test "$(command -v octoapate)" = /usr/bin/octoapate
+          octoapate --version | grep -F "$version"
+          octoapate --help
+          MANPAGER=cat man 1 octoapate > "$RUNNER_TEMP/octoapate.txt"
+          grep -F 'octoapate' "$RUNNER_TEMP/octoapate.txt"
+          source /usr/share/bash-completion/completions/octoapate
+          complete -p octoapate
+      - name: Exercise the installed CLI against isolated SSH servers
+        run: PATH=/usr/bin:$PATH bash tests/integration.sh
+      - name: Verify package removal
+        run: |
+          sudo apt-get purge -y octoapate
+          for file in /usr/bin/octoapate /usr/lib/octoapate/VERSION \
+            /usr/share/man/man1/octoapate.1.gz /usr/share/bash-completion/completions/octoapate; do
+            test ! -e "$file"
+          done

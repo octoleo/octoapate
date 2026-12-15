@@ -1,0 +1,85 @@
+# Bash completion for OctoApate. Tab should never connect or run Match exec.
+_octoapate_local_hosts()
+{
+    python3 -I -S -B - <<'PY'
+import glob
+import os
+import re
+import shlex
+
+seen = set()
+hosts = set()
+
+
+def read(path, base, depth=0):
+    if depth > 16 or not os.path.isfile(path) or path in seen:
+        return
+    seen.add(path)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as config:
+            for line in config:
+                directive = re.match(r"^\s*(host|include)(?:\s*=\s*|\s+)(.*)", line, re.I)
+                if not directive:
+                    continue
+                try:
+                    values = shlex.split(directive[2], comments=True)
+                except ValueError:
+                    continue
+                if directive[1].lower() == "host":
+                    hosts.update(v for v in values if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", v))
+                else:
+                    for value in values:
+                        pattern = os.path.join(base, os.path.expanduser(value))
+                        for child in glob.iglob(pattern):
+                            read(child, base, depth + 1)
+    except OSError:
+        pass
+
+
+for base, filename in [(os.path.expanduser("~/.ssh"), "config"), ("/etc/ssh", "ssh_config")]:
+    read(os.path.join(base, filename), base)
+for alias in sorted(hosts):
+    print(alias)
+PY
+}
+
+_octoapate()
+{
+    local LC_ALL=C
+    local cur=${COMP_WORDS[COMP_CWORD]-} prev=${COMP_WORDS[COMP_CWORD-1]-}
+    local action=${COMP_WORDS[1]-} candidate
+    local config=${XDG_CONFIG_HOME:-"$HOME/.config"}/octoapate/servers.conf
+    local -a choices=()
+    COMPREPLY=()
+
+    if [[ $prev == --prompt ]]; then
+        choices=(auto desktop terminal)
+    elif [[ $prev == --jobs ]]; then
+        return 0
+    elif (( COMP_CWORD > 1 )) && [[ $action == add ]]; then
+        mapfile -t choices < <(_octoapate_local_hosts)
+    else
+        if (( COMP_CWORD == 1 )); then
+            action=run
+            choices=(add remove list run test -h --help -V --version)
+        fi
+        case $action in
+            list|-h|--help|-V|--version) return 0 ;;
+            remove) ;;
+            *) choices+=(--recursive --jobs --dry-run --verbose --prompt) ;;
+        esac
+        if [[ $cur != -* && -f $config && -r $config ]]; then
+            while IFS= read -r candidate; do
+                choices+=("$candidate")
+            done < <(LC_ALL=C awk '
+                { sub(/#.*/, ""); sub(/[[:space:]]+$/, "") }
+                NF == 1 && $1 ~ /^[A-Za-z0-9_][A-Za-z0-9_.-]*(\/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$/ && !seen[$1]++ { print $1 }
+            ' "$config")
+        fi
+    fi
+    for candidate in "${choices[@]}"; do
+        [[ $candidate == "$cur"* ]] && COMPREPLY+=("$candidate")
+    done
+    return 0
+}
+complete -F _octoapate octoapate
