@@ -125,6 +125,19 @@ class SessionTest(unittest.TestCase):
         self.assertIn("DETAIL expired", out)
         self.assertNotIn("stale", out)
 
+    def test_gateway_prompt_during_child_check(self):
+        self.dialog('print("fixture-passphrase")')
+        command = self.command("""
+            assert input("Enter passphrase for key '/tmp/key': ") == "fixture-passphrase"
+            print("debug1: config line 3: Applying options for db")
+            print("hostname db")
+            print("setenv INTERNAL=private-value")
+        """, label="gateway")
+        command[6] = "--alias=db"
+        proc = subprocess.run(command, text=True, capture_output=True, timeout=8,
+                              env=self.env, cwd=self.work, check=True)
+        self.assertEqual(proc.stdout, "AUTH Password required\n")
+
     def test_interruption_closes_child(self):
         proc = self.start("""
             import os, time

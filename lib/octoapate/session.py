@@ -13,13 +13,16 @@ import signal
 import subprocess
 import sys
 import termios
+import time
 
 import pexpect
 
 
 # Match an unfinished line after output settles. A mention of "password" or
 # "[Y/n]" in a completed log line must never trigger an answer.
-SECRET = re.compile(r"(?:\bpassword(?: for [^:]{1,128})?|\bpassphrase(?: for .{1,256})?):\s*$", re.I)
+SECRET = re.compile(r"(?:^\[sudo(?:\:[^]]*)?\].{1,256}|\bpassword(?: for [^:]{1,128})?|"
+                    r"\bpassphrase(?: for .{1,256})?):\s*$", re.I)
+IDLE_NOTICE_SECONDS = 120
 QUESTION = re.compile(r"(?:\[[yn]/[yn]\]|\[yes/no\]|\[default=[^]]*\]\s*\?|"
                       r"\bpress (?:<enter>|enter|return)\b.*|\(yes/no(?:/\[fingerprint\])?\)\??|"
                       r"\?\s*(?:\[[^]]+\])?)\s*$", re.I)
@@ -111,7 +114,13 @@ def reply(child, directory, label, mode, prompt, context, secret):
         if mode == "desktop" or (mode == "auto" and graphical and shutil.which("zenity")):
             answer = desktop(child, title, prompt, secret)
         else:
-            answer = terminal(child, title, prompt)
+            # Progress from other hosts must never hide who will receive input.
+            active = directory / "active-input"
+            active.write_text(clean(label) + "\n", encoding="utf-8")
+            try:
+                answer = terminal(child, title, prompt)
+            finally:
+                active.unlink(missing_ok=True)
         if answer is None or changed(child):
             return None
         if not all(c.isprintable() for c in answer):
@@ -120,11 +129,15 @@ def reply(child, directory, label, mode, prompt, context, secret):
         return answer
 
 
-def run(directory, label, mode, verbose, command):
+def run(directory, label, mode, verbose, command, alias=None):
     history = deque(maxlen=25)
     redactions = []
     pending = ""
     env = dict(os.environ, SSH_ASKPASS_REQUIRE="never")
+    matched = False
+    check_error = ""
+    if alias:
+        env["LC_ALL"] = "C"
     child = pexpect.spawn(command[0], command[1:], env=env, encoding="utf-8",
                           codec_errors="replace", echo=False, use_poll=True)
 
@@ -135,17 +148,34 @@ def run(directory, label, mode, verbose, command):
         return line[:2048]
 
     def remember(line):
+        nonlocal matched, check_error
         text = sanitize(line)
+        if alias:
+            # An unconfigured name still succeeds with ssh -G. A wildcard
+            # matching every host is insufficient without a real mapping.
+            if text.startswith("debug1:") and "Applying options for " in text:
+                host = text.rsplit("Applying options for ", 1)[1]
+                matched |= host.lower() == alias.lower()
+            elif text.startswith("hostname "):
+                matched |= text[9:].lower() != alias.lower()
+            elif text and not text.startswith("debug") and not re.match(r"^[a-z0-9]+ ", text):
+                check_error = text
+            return
         if text:
             history.append(text)
             if verbose:
                 event("OUTPUT", text)
 
+    last_activity = time.monotonic()
     try:
         while True:
             try:
-                chunk = child.read_nonblocking(8192, timeout=0.2 if pending else None)
+                chunk = child.read_nonblocking(8192, timeout=0.2 if pending else IDLE_NOTICE_SECONDS)
+                last_activity = time.monotonic()
             except pexpect.TIMEOUT:
+                if time.monotonic() - last_activity >= IDLE_NOTICE_SECONDS:
+                    event("WAIT", "No new output for two minutes. Check for an unusual prompt or slow operation.")
+                    last_activity = time.monotonic()
                 prompt = sanitize(pending)
                 raw = clean(pending)
                 secret = bool(SECRET.search(raw))
@@ -171,6 +201,13 @@ def run(directory, label, mode, verbose, command):
         child.close(force=True)
 
     status = child.exitstatus if child.exitstatus is not None else 128 + (child.signalstatus or 1)
+    if alias:
+        if status:
+            reason = check_error or f"SSH exited {status}"
+            event("ERROR", f"SSH check failed on {label} for {alias}: {reason}")
+        elif not matched:
+            event("ERROR", f"SSH alias '{alias}' not configured on {label}")
+            return 1
     if status:
         for line in history:
             event("DETAIL", line)
@@ -185,7 +222,8 @@ if __name__ == "__main__":
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     try:
-        sys.exit(run(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4] == "1", sys.argv[6:]))
+        sys.exit(run(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4] == "1",
+                     sys.argv[6:], sys.argv[5].removeprefix("--alias=") if sys.argv[5] != "--" else None))
     except PromptError as error:
         event("ERROR", str(error))
         sys.exit(1)

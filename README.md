@@ -88,7 +88,7 @@ Subsequent characters may also include dots and hyphens.
 For `gateway/db01`, your local account must know `gateway`. The SSH client on
 `gateway` connects to `db01` with the gateway account's SSH configuration,
 known hosts and keys. Set up and verify SSH access for every hop. The
-gateway login must work without a prompt for the child alias check.
+gateway can prompt during alias checks and again during the final connection.
 Trust each gateway with the input that passes through it.
 The command uses no agent forwarding. No keys need to be copied.
 
@@ -116,6 +116,9 @@ server. Use `--prompt terminal` or `--prompt desktop` to pick the interface.
 Check the displayed server path before entering a password. When you start
 OctoApate over SSH, it defaults to terminal prompts even when a display
 is forwarded.
+Standard password prompts and common line-based questions are supported.
+Full-screen dialogs can require a separate interactive SSH session. After
+two minutes without output, the terminal shows a waiting notice.
 
 ```bash
 octoapate run web01 mail01 --jobs 1 --prompt terminal

@@ -83,7 +83,7 @@ select_targets
 (( jobs )) || jobs=${#targets[@]}
 if (( dry )); then
     for target in "${targets[@]}"; do
-        build_command "$target" "$operation" live || die "SSH path too long: $target"
+        build_command "$target" "$operation" || die "SSH path too long: $target"
         printf '[DRY RUN] %s\n%s\n' "$target" "$display_command"
     done
     exit 0

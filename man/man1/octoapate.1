@@ -144,7 +144,7 @@ Each hop uses its own login account's SSH configuration, keys and known
 hosts. Set up key access and verify host keys at each hop in advance.
 Use an explicit Host alias or a HostName mapping for each connection.
 SSH configuration files included by OpenSSH are supported.
-Gateway access must work without a login prompt during alias checking.
+Gateways can prompt during alias checks and during the final connection.
 SSH agent forwarding is disabled.
 Use trusted gateways because remote input passes through them.
 .SH EXAMPLES

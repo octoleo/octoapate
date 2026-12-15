@@ -5,9 +5,8 @@ shell_quote() {
 }
 
 build_command() {
-    local path=$1 payload=$2 mode=$3 index quoted
+    local path=$1 payload=$2 index quoted
     local -a chain flags=(-a -t)
-    if [[ $mode == check ]]; then flags=(-a -T -o BatchMode=yes); fi
     flags+=(-o StrictHostKeyChecking=yes -o EscapeChar=none -o ConnectTimeout=15)
     IFS=/ read -ra chain <<< "$path"
     for ((index=${#chain[@]}-1; index>=0; index--)); do
@@ -22,7 +21,7 @@ build_command() {
 # Write each line under an independent lock so concurrent sessions cannot
 # interleave fields. Verbose output is for the terminal only.
 report() {
-    local level=$1 name=$2 message=${3:-} stamp color='' reset=''
+    local level=$1 name=$2 message=${3:-} stamp color='' reset='' active=''
     printf -v stamp '%(%Y-%m-%d %H:%M:%S)T' -1
     if [[ -t 1 && ! -v NO_COLOR ]]; then
         case $level in
@@ -39,7 +38,12 @@ report() {
             printf '%s  %-8s %s%s\n' "$stamp" "$level" "$name" "${message:+  $message}" >> "$log" ||
                 die "Cannot append to $log"
         fi
+        if [[ -t 1 && -f $session_dir/active-input ]]; then
+            IFS= read -r active 2>/dev/null < "$session_dir/active-input" || active=''
+            [[ -z $active ]] || printf '\n'
+        fi
         printf '%s  %s%-8s%s %s%s\n' "$stamp" "$color" "$level" "$reset" "$name" "${message:+  $message}"
+        if [[ -n $active ]]; then printf '[OctoApate — %s] Awaiting your reply: ' "$active"; fi
     } 8>"$session_dir/output.lock"
 }
 
@@ -49,58 +53,15 @@ record_error() {
     report ERROR "$target" "$line"
 }
 
-# ssh -G succeeds even for invented names. Require an explicit Host match
-# or a HostName mapping. Ask the SSH client on the machine that owns the
-# next alias, so Include directives are handled by OpenSSH on that machine.
-check_route() {
-    local target=$1 alias location='' output line found host mapped reason
-    local -a hops
-    IFS=/ read -ra hops <<< "$target"
-    for alias in "${hops[@]}"; do
-        if [[ -z $location ]]; then
-            command_argv=(ssh -G -v "$alias")
-        else
-            build_command "$location" "LC_ALL=C ssh -G -v $alias" check || return 1
-        fi
-        if ! output=$(LC_ALL=C "${command_argv[@]}" </dev/null 2>&1); then
-            reason=$(printf '%s\n' "$output" | LC_ALL=C tr -d '\000-\010\013-\037\177' | tail -n 1)
-            record_error "$target" "SSH check failed on ${location:-localhost} for $alias: ${reason:-connection failed}"
-            return 1
-        fi
-        found=0
-        while IFS= read -r line; do
-            line=${line%$'\r'}
-            case $line in
-                debug1:*'Applying options for '*)
-                    host=${line##*Applying options for }
-                    if [[ ${host,,} == "${alias,,}" ]]; then found=1; break; fi ;;
-                'hostname '*)
-                    mapped=${line#hostname }
-                    if [[ -n $mapped && ${mapped,,} != "${alias,,}" ]]; then found=1; break; fi ;;
-            esac
-        done <<< "$output"
-        if (( ! found )); then
-            record_error "$target" "SSH alias '$alias' not configured on ${location:-localhost}"
-            return 1
-        fi
-        location=${location:+$location/}$alias
-    done
-}
-
-run_host() {
-    local target=$1 seq=$2 started=$SECONDS status kind message session_pid='' stream
-    local error_file="$error_dir/$run_id-$seq.log" detail=0
-    trap 'if [[ -n $session_pid ]]; then kill -TERM "$session_pid" 2>/dev/null; wait "$session_pid"; fi; exit 130' INT TERM HUP
-    report START "$target" "$action"
-    check_route "$target" || return 1
-    build_command "$target" "$operation" live || return 1
-    # Give each worker its own PTY. The helper coordinates input across all
-    # workers and emits only sanitized events, never a transcript of answers.
-    exec {stream}< <(exec "$python" "$lib/session.py" "$session_dir" "$target" "$prompt" "$verbose" -- "${command_argv[@]}")
+# Both alias checks and the final connection use isolated interactive
+# sessions. Never send the full output of ssh -G to the log or terminal.
+run_session() {
+    local label=$1 check=$2 stream kind message status
+    exec {stream}< <(exec "$python" "$lib/session.py" "$session_dir" "$label" "$prompt" "$verbose" "$check" "${command_argv[@]}")
     session_pid=$!
     while IFS=' ' read -r kind message <&"$stream"; do
         case $kind in
-            AUTH|OUTPUT) report "$kind" "$target" "$message" ;;
+            AUTH|OUTPUT|WAIT) report "$kind" "$label" "$message" ;;
             DETAIL|ERROR)
                 detail=1
                 record_error "$target" "$message" ;;
@@ -109,6 +70,37 @@ run_host() {
     exec {stream}<&-
     wait "$session_pid"; status=$?
     session_pid=''
+    return "$status"
+}
+
+# Use the OpenSSH client that owns each alias, including its Include files.
+check_route() {
+    local alias location=''
+    local -a hops
+    IFS=/ read -ra hops <<< "$target"
+    for alias in "${hops[@]}"; do
+        if [[ -z $location ]]; then
+            command_argv=(ssh -G -v "$alias")
+        else
+            build_command "$location" "LC_ALL=C ssh -G -v $alias" || return 1
+        fi
+        if ! run_session "${location:-localhost}" "--alias=$alias"; then
+            (( detail )) || record_error "$target" "SSH check failed for $alias on ${location:-localhost}"
+            return 1
+        fi
+        location=${location:+$location/}$alias
+    done
+}
+
+run_host() {
+    local target=$1 seq=$2 started=$SECONDS status session_pid='' detail=0
+    local name=${target//\//_}
+    local error_file="$error_dir/${name:0:96}-$run_id-$seq.log"
+    trap 'if [[ -n $session_pid ]]; then kill -TERM "$session_pid" 2>/dev/null; wait "$session_pid"; fi; exit 130' INT TERM HUP
+    report START "$target" "$action"
+    check_route || return 1
+    build_command "$target" "$operation" || return 1
+    run_session "$target" --; status=$?
     case $status in
         0) report SUCCESS "$target" "$((SECONDS-started))s" ;;
         255)
@@ -187,7 +179,7 @@ start_run() {
     command -v ssh >/dev/null || die 'OpenSSH client is required'
     "$python" -c 'import pexpect' 2>/dev/null || die 'Install python3-pexpect to run SSH sessions'
     for target in "${targets[@]}"; do
-        build_command "$target" "$operation" live || die "SSH path too long: $target"
+        build_command "$target" "$operation" || die "SSH path too long: $target"
     done
     mkdir -p -- "$state" || die "Cannot create $state"
     exec {run_fd}>"$state/run.lock" || die 'Cannot open run lock'
