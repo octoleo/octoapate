@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# OctoApate runs only the targets selected from the user's inventory.
+set -uo pipefail
+umask 077
+
+die() { printf 'octoapate: %s\n' "$*" >&2; exit 2; }
+usage() {
+    cat <<'HELP'
+Usage: octoapate [run|test] [PATH...] [OPTIONS]
+       octoapate add PATH... | remove PATH... | list
+       octoapate --help | --version
+
+Run updates all configured Ubuntu servers by default. Test checks SSH only.
+A path such as office/db connects from the local machine to office, then db.
+
+  --dry-run                      Print the plan without connecting
+  --recursive                    Include configured descendants
+  --jobs N                       Run up to N hosts at once (default all eligible)
+  --prompt auto|desktop|terminal Choose the password prompt
+  --verbose                      Show additional remote output
+  -h, --help                     Show help
+  -V, --version                  Show version
+
+Edit ~/.config/octoapate/servers.conf or use add and remove. See man octoapate.
+HELP
+}
+
+bin=$(readlink -f -- "${BASH_SOURCE[0]}") || die 'Cannot locate the executable'
+root=${bin%/*/*}
+lib=$root/lib/octoapate
+if [[ -f $lib/VERSION ]]; then
+    version=$(<"$lib/VERSION")
+else
+    version=$(<"$root/VERSION")
+fi
+config_dir=${XDG_CONFIG_HOME:-$HOME/.config}/octoapate
+config=$config_dir/servers.conf
+state=${XDG_STATE_HOME:-$HOME/.local/state}/octoapate
+
+source "$lib/config.bash" || die 'Cannot load configuration support'
+source "$lib/jobs.bash" || die 'Cannot load SSH support'
+
+action=run
+case ${1:-} in
+    add|remove|list|run|test) action=$1; shift ;;
+esac
+jobs=0 prompt=auto verbose=0 dry=0 recursive=0
+args=()
+while (( $# )); do
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        -V|--version) printf 'OctoApate %s\n' "$version"; exit 0 ;;
+        -*) [[ $action == run || $action == test ]] || die "$action does not accept $1" ;;
+    esac
+    case $1 in
+        --dry-run) dry=1 ;;
+        --recursive) recursive=1 ;;
+        --verbose) verbose=1 ;;
+        --jobs)
+            [[ ${2:-} =~ ^[1-9][0-9]{0,8}$ ]] || die '--jobs requires a positive integer'
+            jobs=$2; shift ;;
+        --prompt)
+            case ${2:-} in
+                auto|desktop|terminal) prompt=$2; shift ;;
+                *) die '--prompt requires auto, desktop or terminal' ;;
+            esac ;;
+        -*) die "Unknown option $1" ;;
+        *) valid_path "$1" || die "Invalid SSH path: $1"; args+=("$1") ;;
+    esac
+    shift
+done
+
+case $action in
+    add|remove) edit_config; exit 0 ;;
+    list)
+        (( ! ${#args[@]} )) || die 'list does not take server names'
+        load_config
+        for target in "${servers[@]}"; do printf '%s\n' "$target"; done
+        exit 0 ;;
+esac
+load_config
+select_targets
+(( jobs )) || jobs=${#targets[@]}
+if (( dry )); then
+    for target in "${targets[@]}"; do
+        build_command "$target" "$operation" || die "SSH path too long: $target"
+        printf '[DRY RUN] %s\n%s\n' "$target" "$display_command"
+    done
+    exit 0
+fi
+start_run

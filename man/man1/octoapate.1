@@ -1,0 +1,213 @@
+.TH OCTOAPATE 1 "2026-12-15" "OctoApate" "User Commands"
+.SH NAME
+octoapate \- update Ubuntu servers over SSH from one terminal
+.SH SYNOPSIS
+.B octoapate
+.RB [ run ]
+.RI [ path " ...]"
+.RI [ options ]
+.br
+.B octoapate test
+.RI [ path " ...]"
+.RI [ options ]
+.br
+.B octoapate add
+.I path
+.RI [ path " ...]"
+.br
+.B octoapate remove
+.I path
+.RI [ path " ...]"
+.br
+.B octoapate list
+.br
+.B octoapate
+.BR \-\-help " | " \-\-version
+.SH DESCRIPTION
+Run
+.B octoapate
+as the user who owns the SSH configuration.
+With no arguments, it updates every active server in
+.BR servers.conf .
+Each selected server runs the following command.
+.PP
+.nf
+sudo apt update && sudo NEEDRESTART_MODE=a apt upgrade \-y
+.fi
+.PP
+If the update fails, the upgrade is skipped on that server.
+Where installed,
+.B needrestart
+uses automatic mode for affected services under the server's policy.
+OctoApate does not request a server reboot.
+.PP
+Independent servers run in parallel.
+A selected child waits for all selected ancestors to succeed.
+If a gateway fails, the run skips its dependent servers and continues
+with unrelated servers.
+The terminal and local log show progress as results arrive.
+Only one run or connection test may use a state directory at a time.
+.SH COMMANDS
+.TP
+.B run
+Update the selected paths. Omitting all paths selects every active entry.
+A specific child path updates only that child, even when it traverses
+a gateway that also has its own entry.
+.TP
+.B test
+Verify SSH access by running
+.B true
+on each selected server. This checks connectivity without invoking
+sudo or checking for upgrades.
+.TP
+.B add
+Add one or more paths to the local configuration.
+.TP
+.B remove
+Remove entries for the named paths.
+Inline notes on removed entries are kept as separate comments.
+.TP
+.B list
+Show active paths.
+.SH OPTIONS
+The following options apply to
+.B run
+and
+.BR test .
+.TP
+.B \-\-recursive
+Include configured descendants of the selected paths.
+The named paths must be active entries.
+.TP
+.BI \-\-jobs " N"
+Allow at most N active sessions at a time.
+By default all eligible servers may run together.
+Set N to 1 for sequential execution.
+.TP
+.B \-\-dry\-run
+Print the planned SSH commands without opening connections.
+This does not test aliases, login access or sudo permissions.
+.TP
+.B \-\-verbose
+Display additional remote output in the terminal.
+.TP
+.BR \-\-prompt " " auto | desktop | terminal
+Choose how to receive password prompts.
+The default,
+.BR auto ,
+uses Zenity on a local graphical desktop when available.
+In an SSH login or without a graphical desktop it uses the controlling
+terminal.
+Only one request receives input at a time.
+Check the server path before answering.
+If a prompt needs input and no interface is available, that session fails.
+.PP
+The following options display information and exit.
+.TP
+.BR \-h ", " \-\-help
+Show usage and options.
+.TP
+.BR \-V ", " \-\-version
+Print the installed version.
+.SH CONFIGURATION
+Use one path per line. A path consists of OpenSSH aliases separated by
+slashes. Each alias starts with an ASCII letter, digit or underscore.
+Remaining characters can also include dots and hyphens.
+Leading and trailing whitespace is ignored.
+A hash character starts a comment through the end of the line.
+Blank lines and duplicate paths are ignored.
+Invalid entries cause a configuration error with the line number.
+The next invocation reads any manual edits.
+.PP
+.nf
+# Public hosts
+web01
+mail01    # Main mail server
+# web02
+gateway
+    gateway/db01
+    gateway/inner/store01
+.fi
+.PP
+The slash determines the route. Indentation has no effect.
+Only active entries are targets.
+Removing or commenting out a gateway entry leaves separately listed
+descendants reachable through that gateway.
+.PP
+For
+.BR gateway/db01 ,
+the local SSH client connects to
+.BR gateway ,
+then an SSH client on the gateway connects to
+.BR db01 .
+Each hop uses its own login account's SSH configuration, keys and known
+hosts. Set up key access and verify host keys at each hop in advance.
+Use an explicit Host alias or a HostName mapping for each connection.
+SSH configuration files included by OpenSSH are supported.
+Gateways can prompt during alias checks and during the final connection.
+SSH agent forwarding is disabled.
+Use trusted gateways because remote input passes through them.
+.SH EXAMPLES
+Preview all commands, then verify access to a single server.
+.PP
+.nf
+octoapate \-\-dry\-run
+octoapate test web01
+.fi
+.PP
+Add a gateway and one internal host. Test both before updating them.
+.PP
+.nf
+octoapate add gateway gateway/db01
+octoapate test gateway \-\-recursive
+octoapate run gateway \-\-recursive
+.fi
+.PP
+Update only the database server, using a terminal for password prompts.
+.PP
+.nf
+octoapate run gateway/db01 \-\-prompt terminal
+.fi
+.SH FILES
+.TP
+.I ~/.config/octoapate/servers.conf
+Per-user server list. Set
+.B XDG_CONFIG_HOME
+to replace the
+.I ~/.config
+base directory.
+.TP
+.I ~/.local/state/octoapate/octoapate.log
+Local activity log.
+.TP
+.I ~/.local/state/octoapate/errors/YYYY\-MM\-DD/
+Detailed errors grouped by date. Set
+.B XDG_STATE_HOME
+to replace the
+.I ~/.local/state
+base directory for both logs and error reports.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+When set, disable color in the terminal log.
+.SH EXIT STATUS
+.TP
+.B 0
+The command succeeded.
+.TP
+.B 1
+One or more targets failed, were skipped or had an uncertain result.
+If SSH disconnected during an upgrade, check the remote package state
+before retrying.
+.TP
+.B 2
+Invalid arguments, configuration error or local setup problem.
+.TP
+.B 130
+The run was interrupted. Verify in-progress updates before retrying.
+.SH SEE ALSO
+.BR ssh (1),
+.BR ssh_config (5),
+.BR apt (8),
+.BR sudo (8),
+.BR needrestart (1)

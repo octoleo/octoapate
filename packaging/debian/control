@@ -1,0 +1,12 @@
+Package: octoapate
+Section: admin
+Priority: optional
+Architecture: all
+Maintainer: Llewellyn van der Merwe <llewellyn@vdm.io>
+Depends: bash (>= 5.1), awk, coreutils, util-linux, openssh-client, python3, python3-pexpect
+Recommends: bash-completion, man-db, zenity
+Homepage: https://github.com/octoleo/octoapate
+Description: Update Ubuntu servers over SSH from one terminal
+ Run APT updates and upgrades in parallel across configured SSH aliases.
+ Reach internal hosts through gateways that hold their own SSH keys.
+ Follow each server in the terminal and review results in a local log.
